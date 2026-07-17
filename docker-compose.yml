@@ -1,0 +1,84 @@
+name: litert-lm
+
+# LiteRT-LM serves an OpenAI-compatible API (GET /v1/models, POST /v1/chat/completions).
+# Docs: https://developers.google.com/edge/litert-lm/cli/openai_server
+#
+# Build the image once:
+#   docker compose --profile gemma-4-e4b build
+# Then bring it up (first start downloads + imports the ~3GB model into the
+# mounted ~/.litert-lm volume; later starts skip the download):
+#   docker compose --profile gemma-4-e4b up
+# Test:
+#   curl http://localhost:8001/v1/models
+#   curl http://localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
+#     -d '{"model":"gemma-4-e4b","messages":[{"role":"user","content":"Hello!"}]}'
+#
+# GPU selection: uses runtime: nvidia + NVIDIA_VISIBLE_DEVICES (the legacy
+# NVIDIA Container Runtime hook) instead of deploy.resources.devices (CDI).
+# CDI passes through /dev/nvidia6 without remapping, but the NVIDIA Vulkan ICD
+# enumerates from /dev/nvidia0 and queries /dev/nvidiactl (which reports all
+# 7 host GPUs). With only /dev/nvidia6 present, vkCreateInstance fails with
+# "Found no drivers!". The legacy hook remaps the selected GPU to /dev/nvidia0
+# AND patches /dev/nvidiactl to report only 1 GPU.
+#
+# IMPORTANT: This requires the host's nvidia-container-runtime to be in legacy
+# mode. If /etc/nvidia-container-runtime/config.toml does not have
+# "mode = legacy" under [nvidia-container-runtime], add it and restart docker:
+#   sudo sed -i '/\[nvidia-container-runtime\]/a mode = "legacy"' /etc/nvidia-container-runtime/config.toml
+#   sudo systemctl restart docker
+# This is safe for llama.cpp services using deploy.resources.devices with
+# device_ids: CUDA handles device remapping transparently.
+
+x-litert_lm_base: &litert_lm_base
+  build:
+    context: ./litert-lm
+    dockerfile: Dockerfile
+  image: local/litert-lm:latest
+  restart: unless-stopped
+  runtime: nvidia
+  # The LiteRT-LM model registry + config. This is NOT compatible with the
+  # HuggingFace cache, so it gets its own volume (controlled by LITERT_LM_DIR).
+  volumes:
+    - "${HOME}/.litert-lm:/root/.litert-lm"
+    # HuggingFace download cache, reused across containers.
+    - "${HOME}/.cache/huggingface:/root/.cache/huggingface"
+    # Pin backend=gpu for the served model id.
+    - "./litert-lm/config/litert-lm-config.json:/root/.litert-lm/config.json:ro"
+    # nvidia
+    - "/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.595.xx:/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.595.xx:ro"
+  environment:
+    - LITERT_LM_DIR=/root/.litert-lm
+    - HF_HOME=/root/.cache/huggingface
+    # Passthrough for gated repos; not required for public litert-community models.
+    - HF_TOKEN=${HF_TOKEN:-}
+    # Which model to import + serve.
+    - LITERT_LM_MODEL_ID=gemma-4-e4b
+    - LITERT_LM_HF_REPO=litert-community/gemma-4-E4B-it-litert-lm
+    - LITERT_LM_HF_FILE=gemma-4-E4B-it-web.litertlm
+    - LITERT_LM_PORT=8001
+    # Select the RTX 4060 by UUID. In legacy mode, the nvidia-container-runtime
+    # hook remaps it to /dev/nvidia0 inside the container and patches
+    # /dev/nvidiactl to report only 1 GPU.
+    - NVIDIA_VISIBLE_DEVICES=GPU-f44c1f98-c4a2-452c-88e3-6a116b9e7dab
+    # Mount the Vulkan/GLX driver libraries (libGLX_nvidia.so.0, etc.).
+    - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:8001/v1/models"]
+    interval: 30s
+    timeout: 10s
+    retries: 5
+    start_period: 120s
+  networks:
+    - llm
+
+services:
+  gemma-4-e4b-server:
+    <<: *litert_lm_base
+    container_name: gemma_4_e4b_server
+    profiles: ["gemma-4-e4b"]
+    ports:
+      - "8001:8001"
+
+networks:
+  llm:
+    driver: bridge
