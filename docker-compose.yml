@@ -59,7 +59,7 @@ x-litert_lm_base: &litert_lm_base
     # Select the RTX 4060 by UUID. In legacy mode, the nvidia-container-runtime
     # hook remaps it to /dev/nvidia0 inside the container and patches
     # /dev/nvidiactl to report only 1 GPU.
-    - NVIDIA_VISIBLE_DEVICES=GPU-f44c1f98-c4a2-452c-88e3-6a116b9e7dab
+    - NVIDIA_VISIBLE_DEVICES=GPU-9fe263d1-2af6-b5a9-0ae9-763be21b72fd
     # Mount the Vulkan/GLX driver libraries (libGLX_nvidia.so.0, etc.).
     - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
   healthcheck:
