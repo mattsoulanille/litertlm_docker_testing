@@ -32,16 +32,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the LiteRT-LM CLI from PyPI (no source build required).
-RUN pip3 install --no-cache-dir --upgrade --break-system-packages litert-lm
+RUN pip3 install --no-cache-dir --upgrade --break-system-packages litert-lm-nightly
 
 # litert-lm 0.14.0's `serve` hardcodes max_num_tokens=None and ignores
 # config.json (config support lands in the unreleased 0.15.0). Patch the
 # installed package to raise the context length. Bump the number as needed.
-RUN SERVE_UTIL="$(python3 -c 'import litert_lm_cli.commands.serve_util as m; print(m.__file__)')" \
-    && sed -i 's/^  max_num_tokens = None$/  max_num_tokens = 65536/' "$SERVE_UTIL" \
-    && grep -q 'max_num_tokens = 65536' "$SERVE_UTIL"
+# RUN SERVE_UTIL="$(python3 -c 'import litert_lm_cli.commands.serve_util as m; print(m.__file__)')" \
+#     && sed -i 's/^  max_num_tokens = None$/  max_num_tokens = 65536/' "$SERVE_UTIL" \
+#     && grep -q 'max_num_tokens = 65536' "$SERVE_UTIL"
 
-# LITERT_LM_DIR controls where the model registry + config live (~/.litert-lm
+# litert_LM_DIR controls where the model registry + config live (~/.litert-lm
 # by default). Kept separate from the HuggingFace download cache.
 # NVIDIA_DRIVER_CAPABILITIES is set in docker-compose.yml via the deploy.resources
 # devices capabilities field, not here.

@@ -55,7 +55,7 @@ x-litert_lm_base: &litert_lm_base
     - LITERT_LM_MODEL_ID=gemma-4-e4b
     - LITERT_LM_HF_REPO=litert-community/gemma-4-E4B-it-litert-lm
     - LITERT_LM_HF_FILE=gemma-4-E4B-it-web.litertlm
-    - LITERT_LM_PORT=8001
+    - LITERT_LM_PORT=8002
     # Select the RTX 4060 by UUID. In legacy mode, the nvidia-container-runtime
     # hook remaps it to /dev/nvidia0 inside the container and patches
     # /dev/nvidiactl to report only 1 GPU.
@@ -63,7 +63,7 @@ x-litert_lm_base: &litert_lm_base
     # Mount the Vulkan/GLX driver libraries (libGLX_nvidia.so.0, etc.).
     - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
   healthcheck:
-    test: ["CMD", "curl", "-f", "http://localhost:8001/v1/models"]
+    test: ["CMD", "curl", "-f", "http://localhost:8002/v1/models"]
     interval: 30s
     timeout: 10s
     retries: 5
@@ -77,7 +77,7 @@ services:
     container_name: gemma_4_e4b_server
     profiles: ["gemma-4-e4b"]
     ports:
-      - "8001:8001"
+      - "8002:8002"
 
 networks:
   llm:
