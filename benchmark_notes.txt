@@ -1,0 +1,76 @@
+Benchmark notes: Gemma 4 31B on a single RTX 3090 (24 GB)
+==========================================================
+Date: 2026-07-31
+Host: pegasus - Pop!_OS 22.04, RTX 3090 24 GB, driver 580.173.02
+Model: Gemma 4 31B-it, Q4_0 (~19.2 GB weights)
+Backends:
+  - litert-lm (nightly, Vulkan via ML Drift/Dawn, OpenAI server, docker)
+      config: backend=gpu, max_num_tokens=32768 (65536 OOMs at engine
+      creation; KV cache grows linearly, 32k is the working max)
+  - llama.cpp (CUDA, q4_0; 32k fits only with -fa, q8_0 KV cache, -ngl 99)
+
+Headline results
+----------------
+Decode (tg500, t/s) and prefill (t/s, real):
+
+  context/fill    litert-lm decode   llama.cpp decode   llama prefill
+  empty (4k-8k)        24.1               38.4             1245 (4k)
+  pp2000               23.8               34.3             1155
+  pp8000               23.4               30.2             1040
+  pp24000              22.5               28.3             1026
+
+litert-lm real prefill: ~710 t/s (derived, see below).
+
+Verdict: llama.cpp is faster on both phases (~1.4-1.6x prefill,
+~1.2-1.6x decode) now that it fits in VRAM; litert-lm needed no tuning
+to fit 32k and its decode speed is nearly insensitive to context fill.
+
+Measurement artifact discovered (important!)
+--------------------------------------------
+litert-lm's OpenAI server emits an initial empty SSE chunk
+({"delta":{"role":"assistant"}}) immediately when a streaming request
+arrives. The harness "ttfr" (time to first response) times THAT chunk,
+not the first content token - so litert-lm "ttfr" is constant ~305 ms
+regardless of prompt length, and reported prefill t/s (pp/ttfr) was
+absurd: 1375 -> 5648 -> 23470 -> 71808 t/s for pp500/2000/8000/24000.
+
+Real litert-lm prefill comes from e2e_ttft (first actual token), which
+scales linearly: deltas of ~16000 tokens / 22.5 s between pp8000 and
+pp24000 => ~710 t/s. llama.cpp's server does not emit the early chunk
+(ttfr scales with prompt size, e2e_ttft ~= ttfr + ~90 ms), so its
+prefill numbers were honest all along.
+
+Raw data
+--------
+litert-lm @32k context (reported t/s column is the artifact above):
+  pp500   tg 21.48   ttfr 319.51 ms   e2e 1587.51 ms
+  pp2000  tg 23.83   ttfr 305.70 ms   e2e 3840.47 ms
+  pp8000  tg 23.40   ttfr 306.78 ms   e2e 11182.70 ms
+  pp24000 tg 22.49   ttfr 303.84 ms   e2e 33675.83 ms
+  (earlier 8k-context run: pp2000 ~5370-5893 "t/s" artifact, tg 23.5-24.1)
+
+llama.cpp q4_0:
+  4k (fits, no offload):  pp2000 1245 t/s   tg 38.43
+  8k (CPU offload):       pp2000 1042 t/s   tg 18.28
+  32k (CPU offload):      pp2000 920 t/s    tg 11.26
+  32k (fits: -fa, q8 KV, -ngl 99):
+    pp500   tg 38.25   ttfr 480 ms    e2e 563 ms
+    pp2000  tg 34.25   ttfr 1601 ms   e2e 1693 ms
+    pp8000  tg 30.24   ttfr 6930 ms   e2e 7035 ms
+    pp24000 tg 28.29   ttfr 21034 ms  e2e 21145 ms
+
+VRAM
+----
+litert-lm 31B: ~20 GB at 8k context; 32k fits (peak at full context not
+yet measured); 65k OOMs at engine creation.
+llama.cpp 31B q4_0: fits 32k only with flash attention + q8_0 KV cache;
+with default fp16 KV it CPU-offloads and decode collapses to ~11 t/s.
+
+Other observations
+------------------
+- llama.cpp decode degrades with context fill (38 -> 28 t/s, ~26% drop);
+  litert-lm stays nearly flat (~24 -> ~22.5). Different KV-cache
+  layout/attention implementations; the llama.cpp lead narrows at long
+  contexts but never disappears in the measured range.
+- GPU audio: prefill = sustained dense GEMM (loud, steady); decode =
+  memory-bound (quieter, bursty). Distinct and audible.
