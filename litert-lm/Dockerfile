@@ -31,6 +31,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Bake the NVIDIA Vulkan ICD manifest into the image. The NVIDIA container
+# runtime normally injects /etc/vulkan/icd.d/nvidia_icd.json when the
+# "graphics" driver capability is requested, but only in legacy mode; in
+# CDI/default "auto" mode the manifest is missing and the Vulkan loader
+# reports "vkCreateInstance: Found no drivers!". Baking it in works under
+# both modes (in legacy mode the runtime overwrites it with an equivalent
+# file). api_version 1.3.0 is a safe floor: the loader caps apps at
+# min(requested, declared), and Dawn/WebGPU needs no more than Vulkan 1.3.
+# The driver userspace libs (libGLX_nvidia.so.0 etc.) are still mounted by
+# the runtime via NVIDIA_DRIVER_CAPABILITIES=...,graphics.
+COPY nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json
+
+# Also bake the glvnd EGL vendor manifest for NVIDIA. NVIDIA's Vulkan ICD
+# lives in the unified GL library and discovers GPUs through the glvnd EGL
+# vendor mechanism: without 10_nvidia.json, libEGL_nvidia.so.0 is never
+# loaded, the RM path (/dev/nvidiactl) is never initialized, and the ICD
+# returns no devices ("Could not get 'vkCreateInstance' via
+# 'vk_icdGetInstanceProcAddr'"). Old nvidia-container-toolkit hooks (e.g.
+# 1.12.x) do not inject this file into containers.
+COPY 10_nvidia.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+
 # Install the LiteRT-LM CLI from PyPI (no source build required).
 RUN pip3 install --no-cache-dir --upgrade --break-system-packages litert-lm-nightly
 

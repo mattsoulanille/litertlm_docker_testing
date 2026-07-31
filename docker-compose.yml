@@ -1,84 +1,91 @@
 name: litert-lm
 
-# LiteRT-LM serves an OpenAI-compatible API (GET /v1/models, POST /v1/chat/completions).
+# LiteRT-LM serving an OpenAI-compatible API (GET /v1/models, POST /v1/chat/completions).
 # Docs: https://developers.google.com/edge/litert-lm/cli/openai_server
 #
-# Build the image once:
-#   docker compose --profile gemma-4-e4b build
-# Then bring it up (first start downloads + imports the ~3GB model into the
-# mounted ~/.litert-lm volume; later starts skip the download):
-#   docker compose --profile gemma-4-e4b up
-# Test:
-#   curl http://localhost:8001/v1/models
-#   curl http://localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
-#     -d '{"model":"gemma-4-e4b","messages":[{"role":"user","content":"Hello!"}]}'
+# Usage (default model: Gemma 4 31B, ~19.2 GB download on first start,
+# cached in ~/.litert-lm and ~/.cache/huggingface):
+#   docker compose build
+#   docker compose up -d
+#   docker compose logs -f          # watch the import/download progress
+#   curl http://localhost:8002/v1/models
+#   curl http://localhost:8002/v1/chat/completions -H 'Content-Type: application/json' \
+#     -d '{"model":"gemma-4-31b","messages":[{"role":"user","content":"Hello!"}]}'
 #
-# GPU selection: uses runtime: nvidia + NVIDIA_VISIBLE_DEVICES (the legacy
-# NVIDIA Container Runtime hook) instead of deploy.resources.devices (CDI).
-# CDI passes through /dev/nvidia6 without remapping, but the NVIDIA Vulkan ICD
-# enumerates from /dev/nvidia0 and queries /dev/nvidiactl (which reports all
-# 7 host GPUs). With only /dev/nvidia6 present, vkCreateInstance fails with
-# "Found no drivers!". The legacy hook remaps the selected GPU to /dev/nvidia0
-# AND patches /dev/nvidiactl to report only 1 GPU.
+# To run the small Gemma 4 E4B instead (~3.6 GB), override the env vars:
+#   LITERT_LM_MODEL_ID=gemma-4-e4b \
+#   LITERT_LM_HF_REPO=litert-community/gemma-4-E4B-it-litert-lm \
+#   LITERT_LM_HF_FILE=gemma-4-E4B-it-web.litertlm \
+#   docker compose up -d
+# (or put env overrides in a .env file; docker compose reads it automatically).
+# Both models verified working on the GPU backend (RTX 3090, Vulkan):
+# 31B ~24 t/s decode, ~20 GB VRAM at 8k context. Context length is set per
+# model in litert-lm/config/litert-lm-config.json (KV cache grows linearly:
+# 65k OOMs the 3090's 24 GB at engine creation; 32k fits). Note: the
+# published 31B .litertlm is the web-optimized build, text-only.
 #
-# IMPORTANT: This requires the host's nvidia-container-runtime to be in legacy
-# mode. If /etc/nvidia-container-runtime/config.toml does not have
-# "mode = legacy" under [nvidia-container-runtime], add it and restart docker:
-#   sudo sed -i '/\[nvidia-container-runtime\]/a mode = "legacy"' /etc/nvidia-container-runtime/config.toml
-#   sudo systemctl restart docker
-# This is safe for llama.cpp services using deploy.resources.devices with
-# device_ids: CUDA handles device remapping transparently.
-
-x-litert_lm_base: &litert_lm_base
-  build:
-    context: ./litert-lm
-    dockerfile: Dockerfile
-  image: local/litert-lm:latest
-  restart: unless-stopped
-  runtime: nvidia
-  # The LiteRT-LM model registry + config. This is NOT compatible with the
-  # HuggingFace cache, so it gets its own volume (controlled by LITERT_LM_DIR).
-  volumes:
-    - "${HOME}/.litert-lm:/root/.litert-lm"
-    # HuggingFace download cache, reused across containers.
-    - "${HOME}/.cache/huggingface:/root/.cache/huggingface"
-    # Pin backend=gpu for the served model id.
-    - "./litert-lm/config/litert-lm-config.json:/root/.litert-lm/config.json:ro"
-    # nvidia
-    - "/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.595.xx:/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.595.xx:ro"
-  environment:
-    - LITERT_LM_DIR=/root/.litert-lm
-    - HF_HOME=/root/.cache/huggingface
-    # Passthrough for gated repos; not required for public litert-community models.
-    - HF_TOKEN=${HF_TOKEN:-}
-    # Which model to import + serve.
-    - LITERT_LM_MODEL_ID=gemma-4-e4b
-    - LITERT_LM_HF_REPO=litert-community/gemma-4-E4B-it-litert-lm
-    - LITERT_LM_HF_FILE=gemma-4-E4B-it-web.litertlm
-    - LITERT_LM_PORT=8002
-    # Select the RTX 4060 by UUID. In legacy mode, the nvidia-container-runtime
-    # hook remaps it to /dev/nvidia0 inside the container and patches
-    # /dev/nvidiactl to report only 1 GPU.
-    - NVIDIA_VISIBLE_DEVICES=GPU-9fe263d1-2af6-b5a9-0ae9-763be21b72fd
-    # Mount the Vulkan/GLX driver libraries (libGLX_nvidia.so.0, etc.).
-    - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
-  healthcheck:
-    test: ["CMD", "curl", "-f", "http://localhost:8002/v1/models"]
-    interval: 30s
-    timeout: 10s
-    retries: 5
-    start_period: 120s
-  networks:
-    - llm
+# GPU: single RTX 3090 via `gpus: all` - the standard device-request path,
+# proven working on this host (`docker run --gpus all ubuntu nvidia-smi`).
+# Do NOT add `runtime: nvidia` or enable legacy mode on the host: both force
+# the legacy runtime hook, which fails on this machine. The NVIDIA Vulkan ICD
+# manifest (/etc/vulkan/icd.d/nvidia_icd.json) is baked into the image - see
+# litert-lm/Dockerfile - so the Vulkan loader finds the driver even though
+# this path does not inject the manifest itself. The first `gpus: all` attempt
+# failed with "vkCreateInstance: Found no drivers!" only because that run used
+# the old image without the baked manifest.
+# NVIDIA_DRIVER_CAPABILITIES below is honored by the (old, pre-CDI) runtime
+# hook on this host: graphics = Vulkan/GLX libs, display = /dev/nvidia-modeset.
 
 services:
-  gemma-4-e4b-server:
-    <<: *litert_lm_base
-    container_name: gemma_4_e4b_server
-    profiles: ["gemma-4-e4b"]
+  server:
+    build: ./litert-lm
+    image: local/litert-lm:latest
+    container_name: litert_lm_server
+    restart: unless-stopped
     ports:
       - "8002:8002"
-
-networks:
-  llm:
-    driver: bridge
+    gpus: all
+    devices:
+      # NVIDIA's Vulkan ICD scans /dev/dri during initialization and gives up
+      # without it (it never even opens /dev/nvidiactl), failing with
+      # "Could not get 'vkCreateInstance' via 'vk_icdGetInstanceProcAddr'".
+      # The host's nvidia-drm provides these nodes (host has a display attached).
+      - /dev/dri
+    volumes:
+      # LiteRT-LM model registry + config (not compatible with the HF cache).
+      - "${HOME}/.litert-lm:/root/.litert-lm"
+      # HuggingFace download cache, reused across containers.
+      - "${HOME}/.cache/huggingface:/root/.cache/huggingface"
+      # Pins backend=gpu and context length per model id.
+      - "./litert-lm/config/litert-lm-config.json:/root/.litert-lm/config.json:ro"
+      # Workaround: libGLX_nvidia.so (driver 580) depends on libnvidia-gpucomp,
+      # which the nvidia-container-toolkit does not mount into containers.
+      # Without it the Vulkan loader rejects the ICD ("cannot open shared
+      # object file") and vkCreateInstance reports "Found no drivers!".
+      # Path is driver-version specific - update after host driver upgrades
+      # (check: ls /usr/lib/x86_64-linux-gnu/libnvidia-gpucomp*). Upgrading
+      # nvidia-container-toolkit on the host may make this mount unnecessary.
+      - "/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.580.173.02:/usr/lib/x86_64-linux-gnu/libnvidia-gpucomp.so.580.173.02:ro"
+    environment:
+      LITERT_LM_DIR: /root/.litert-lm
+      HF_HOME: /root/.cache/huggingface
+      # Passthrough for gated repos; not required for public litert-community models.
+      HF_TOKEN: ${HF_TOKEN:-}
+      # Which model to import + serve (default: Gemma 4 31B).
+      LITERT_LM_MODEL_ID: ${LITERT_LM_MODEL_ID:-gemma-4-31b}
+      LITERT_LM_HF_REPO: ${LITERT_LM_HF_REPO:-litert-community/gemma-4-31B-it-litert-lm}
+      LITERT_LM_HF_FILE: ${LITERT_LM_HF_FILE:-gemma-4-31B-it-web.litertlm}
+      LITERT_LM_PORT: 8002
+      # "graphics" mounts the Vulkan/GLX driver libs; "display" additionally
+      # passes /dev/nvidia-modeset, which NVIDIA's Vulkan ICD requires to
+      # initialize (without it: "Could not get 'vkCreateInstance' via
+      # 'vk_icdGetInstanceProcAddr'" / "Found no drivers!").
+      #NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
+      NVIDIA_DRIVER_CAPABILITIES: all
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/v1/models"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # First start downloads + imports the model; 31B can take a long while.
+      start_period: 300s

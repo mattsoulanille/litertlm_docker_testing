@@ -3,6 +3,10 @@
     "gemma-4-e4b": {
       "backend": "gpu",
       "max_num_tokens": 131072
+    },
+    "gemma-4-31b": {
+      "backend": "gpu",
+      "max_num_tokens": 32768
     }
   }
 }
